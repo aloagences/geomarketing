@@ -553,6 +553,56 @@ const SM_TYPE_ICONS = {
   park:       { icon: 'trees',          color: 'text-teal-600' },
 };
 
+/**
+ * Estimation de performance, déterministe et fondée sur la population réelle.
+ * Couverture = habitants vivant à moins de 500 m d'au moins un arrêt du camion
+ * (carreaux INSEE 200 m, Eurostat hors France) × taux de contact de 40 %.
+ * Fréquence = nombre moyen d'arrêts vus par ces habitants (pondéré par la population).
+ * L'ancien calcul tirait un nombre au hasard et le plafonnait à la population de la
+ * seule commune de départ : 1 005 personnes pour une zone de 57 000 habitants (Augny).
+ */
+const REACH_RAYON_KM = 0.5;
+const REACH_TAUX_CONTACT = 0.4;
+function estimerReach(data, totalStops) {
+  const arrets = [];
+  for (const day of (data?.dailyPlans || [])) {
+    for (const s of (day.stops || [])) {
+      const p = s.stationnement?.lat ? s.stationnement : s;
+      if (p?.lat && p?.lng && !isNaN(p.lat) && !isNaN(p.lng)) arrets.push({ lat: +p.lat, lng: +p.lng });
+    }
+  }
+  const carreaux = (typeof _inseeCarreaux !== 'undefined' && _inseeCarreaux?.length) ? _inseeCarreaux : [];
+  if (carreaux.length && arrets.length) {
+    let habitants = 0, vues = 0;
+    for (const c of carreaux) {
+      if (!c.ind) continue;
+      let n = 0;
+      for (const a of arrets) {
+        // préfiltre rapide (~0,005° ≈ 550 m) avant la distance exacte
+        if (Math.abs(a.lat - c.lat) > 0.006 || Math.abs(a.lng - c.lng) > 0.009) continue;
+        if (calculateDistance(a.lat, a.lng, c.lat, c.lng) <= REACH_RAYON_KM) n++;
+      }
+      if (n) { habitants += c.ind; vues += c.ind * n; }
+    }
+    if (habitants > 0) {
+      const reach = Math.round(habitants * REACH_TAUX_CONTACT);
+      const frequence = Math.max(1, vues / habitants);
+      return {
+        reach, frequence, impressions: Math.round(reach * frequence),
+        note: `* ${habitants.toLocaleString('fr-FR')} habitants vivent à moins de 500 m d'un arrêt (carreaux INSEE) ; taux de contact retenu : 40 %. Fréquence = nombre moyen d'arrêts vus par habitant.`,
+      };
+    }
+  }
+  // Sans carreaux chargés : 500 contacts par arrêt, plafonnés à 60 % de la population de la zone.
+  const pop = inseeSelection?.totalInd || officialPopulation || 0;
+  let reach = totalStops * 500;
+  if (pop) reach = Math.min(reach, Math.round(pop * 0.6));
+  return {
+    reach, frequence: 3, impressions: reach * 3,
+    note: '* Estimation forfaitaire (500 contacts par arrêt) : ouvrez la carte INSEE pour un calcul sur la population réelle.',
+  };
+}
+
 function renderSmStopHTML(stop) {
   const cfg = SM_TYPE_ICONS[stop.type] || { icon: 'map-pin', color: 'text-cyan-400' };
   const voie = streetLabel(stop.address) || stop.address || '';
@@ -3296,17 +3346,15 @@ JSON FORMAT: {"analysis":"...","dailyPlans":[{"day":"<jour de la semaine réel> 
         drawPotentialMap(originObj, radius);
         drawMap(data, originObj, radius);
 
-        // Calcul Reach
-        const baseReach = 350 + Math.floor(Math.random() * 200);
-        let reach = Math.round(totalStops * baseReach * 1.1);
-        if (officialPopulation && reach > officialPopulation * 0.8) {
-          reach = Math.round(officialPopulation * (0.4 + Math.random() * 0.3));
-        }
-        const impressions = Math.round(reach * 3.5);
-
+        // Calcul Reach : habitants à moins de 500 m des arrêts (carreaux INSEE / Eurostat)
+        const est = estimerReach(data, totalStops);
         el.estTotalStops.textContent = totalStops;
-        el.estReach.textContent = formatNumber(reach);
-        el.estImpressions.textContent = formatNumber(impressions);
+        el.estReach.textContent = formatNumber(est.reach);
+        el.estImpressions.textContent = formatNumber(est.impressions);
+        const freqEl = document.getElementById('estFrequence');
+        if (freqEl) freqEl.textContent = `Vues cumulées (fréquence x${est.frequence.toFixed(1).replace('.', ',')})`;
+        const noteEl = document.getElementById('estNote');
+        if (noteEl) noteEl.textContent = est.note;
         el.reachEstimationContainer.classList.remove('hidden');
 
         setProgress(false);
