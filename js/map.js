@@ -9,7 +9,9 @@ let enseigneLayer = null;   // losanges violets (même enseigne)
 
 function drawMap(data, origin, radiusKm) {
   if (!mapInstance) {
-    mapInstance = L.map('leafletMap', { zoomControl: false })
+    // preferCanvas : les itinéraires dessinés en SVG étaient mal placés par html2canvas
+    // lors de l'export PDF (tracé décalé loin des arrêts, ex. « vers Jarny » à Augny).
+    mapInstance = L.map('leafletMap', { zoomControl: false, preferCanvas: true })
       .setView([origin.lat, origin.lng], 13);
 
     L.control.zoom({ position: 'topleft' }).addTo(mapInstance);
