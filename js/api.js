@@ -586,6 +586,8 @@ const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
   "https://lz4.overpass-api.de/api/interpreter",
+  // Hébergé hors Hetzner : répond quand les serveurs allemands bloquent la connexion.
+  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
 
 // --- Coupe-circuit Overpass ---
@@ -1864,7 +1866,7 @@ async function fetchMagasinsEnseigne(enseigne, lat, lng, rayonKm) {
   if (marque.length < 2) return [];
   // Mémoire de 7 jours dans le navigateur : rouvrir la carte ou relancer une génération ne
   // refait pas les mêmes requêtes (Overpass et Nominatim limitent le nombre d'appels).
-  const cleMemoire = `alo.magasins.${marque.toLowerCase()}|${lat.toFixed(2)}|${lng.toFixed(2)}|${Math.round(rayonKm)}`;
+  const cleMemoire = `alo.magasins2.${marque.toLowerCase()}|${lat.toFixed(2)}|${lng.toFixed(2)}|${Math.round(rayonKm)}`;
   try {
     const m = JSON.parse(localStorage.getItem(cleMemoire) || 'null');
     if (m && Date.now() - m.t < 7 * 86400000 && Array.isArray(m.magasins)) return m.magasins;
@@ -1880,7 +1882,7 @@ async function fetchMagasinsEnseigne(enseigne, lat, lng, rayonKm) {
       + `);out center 200;`;
     const els = await Promise.any(OVERPASS_ENDPOINTS.map(async (url) => {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 25000);
+      const t = setTimeout(() => ctrl.abort(), 15000);
       try {
         const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q), signal: ctrl.signal });
         if (!r.ok) throw new Error(String(r.status));
@@ -1930,13 +1932,127 @@ async function fetchMagasinsEnseigne(enseigne, lat, lng, rayonKm) {
     } finally { clearTimeout(t); }
   })().catch(() => []);
 
-  const tous = [...await viaOverpass, ...await viaNominatim, ...await viaPhoton];
+  // Répertoire officiel des établissements (SIRENE) : ne dépend pas d'OpenStreetMap, dont les
+  // serveurs bloquent parfois une connexion entière après trop de requêtes.
+  const viaSirene = magasinsSirene(marque, lat, lng, Math.min(rayonKm, 40)).catch(() => null);
+
+  const [o, n, p, s] = await Promise.all([viaOverpass, viaNominatim, viaPhoton, viaSirene]);
+  const tous = [...o, ...(s || []), ...n, ...p];
   const uniques = [];
   for (const m of tous) {
     if (!uniques.some(u => calculateDistance(u.lat, u.lng, m.lat, m.lng) < 0.15)) uniques.push(m);
   }
-  if (uniques.length) {
+  console.log(`[Magasins] ${marque} : ${uniques.length} (OSM ${o.length}, SIRENE ${s ? s.length : 'indisponible'}, Nominatim ${n.length}, Photon ${p.length})`);
+  // On ne mémorise que si une source complète a répondu (Overpass ou SIRENE) : sinon un résultat
+  // partiel restait figé 7 jours.
+  if (uniques.length && (o.length || s)) {
     try { localStorage.setItem(cleMemoire, JSON.stringify({ t: Date.now(), magasins: uniques })); } catch { /* plein ou bloqué */ }
   }
   return uniques;
+}
+
+/** Codes INSEE des communes dont le centre est dans le rayon (geo.api.gouv.fr), mémorisés par session. */
+const _cacheCommunesRayon = new Map();
+async function communesDansRayon(lat, lng, rayonKm) {
+  const cle = `${lat.toFixed(2)}|${lng.toFixed(2)}|${Math.round(rayonKm)}`;
+  if (_cacheCommunesRayon.has(cle)) return _cacheCommunesRayon.get(cle);
+  const tache = (async () => {
+    // Départements touchés : le centre et 8 points sur le cercle.
+    const pts = [[lat, lng]];
+    for (let k = 0; k < 8; k++) {
+      const a = k * Math.PI / 4;
+      pts.push([lat + (rayonKm / 111) * Math.cos(a), lng + (rayonKm / (111 * Math.cos(lat * Math.PI / 180))) * Math.sin(a)]);
+    }
+    const deps = new Set();
+    await Promise.all(pts.map(async ([la, ln]) => {
+      try {
+        const r = await fetch(`https://geo.api.gouv.fr/communes?lat=${la}&lon=${ln}&fields=codeDepartement`);
+        if (r.ok) (await r.json()).forEach(c => c.codeDepartement && deps.add(c.codeDepartement));
+      } catch { /* hors France ou réseau */ }
+    }));
+    const codes = [];
+    await Promise.all([...deps].map(async (d) => {
+      const r = await fetch(`https://geo.api.gouv.fr/departements/${d}/communes?fields=code,centre`);
+      if (!r.ok) return;
+      for (const c of await r.json()) {
+        const [cl, ca] = c.centre?.coordinates || [];
+        if (ca && calculateDistance(lat, lng, ca, cl) <= rayonKm + 2) codes.push(c.code);
+      }
+    }));
+    return codes;
+  })();
+  _cacheCommunesRayon.set(cle, tache);
+  tache.catch(() => _cacheCommunesRayon.delete(cle));
+  return tache;
+}
+
+/** File d'attente SIRENE : 6 requêtes/s au plus (limite publique : 7/s). Réessaie une fois sur 429. */
+let _sireneProchain = 0;
+async function sireneFetch(url, ms = 12000) {
+  for (let essai = 0; essai < 2; essai++) {
+    const attente = Math.max(0, _sireneProchain - Date.now());
+    _sireneProchain = Math.max(Date.now(), _sireneProchain) + 170;
+    if (attente) await new Promise(r => setTimeout(r, attente));
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const r = await fetch(url, { signal: ctrl.signal });
+      if (r.status === 429) { await new Promise(res => setTimeout(res, 1200)); continue; }
+      return r;
+    } finally { clearTimeout(t); }
+  }
+  throw new Error('SIRENE 429');
+}
+
+/**
+ * Magasins d'une enseigne d'après le répertoire SIRENE (recherche-entreprises.api.gouv.fr),
+ * établissements actifs et géolocalisés des communes du rayon. On ne garde que ceux dont
+ * l'enseigne, le nom ou le sigle contient la marque en mot entier (« La Halle » ne doit pas
+ * ramener « Mathilde Halle »). Renvoie null si le service ne répond pas.
+ */
+async function magasinsSirene(marque, lat, lng, rayonKm) {
+  const codes = await communesDansRayon(lat, lng, rayonKm);
+  if (!codes.length) return [];
+  // Sans accents des deux côtés : « Gémo » est enregistré « GEMO ».
+  const sansAccent = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const terme = sansAccent(marque);
+  const echap = terme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '[\\s\\-]*');
+  const reBrut = new RegExp(`(^|[^a-z0-9])${echap}([^a-z0-9]|$)`, 'i');
+  const re = { test: (x) => reBrut.test(sansAccent(x)) };
+  // Lots de 10 communes : l'API plafonne les établissements renvoyés par entreprise, et des
+  // lots de 40 faisaient perdre des magasins (Kiabi Augny manquait).
+  const lots = [];
+  for (let i = 0; i < codes.length; i += 10) lots.push(codes.slice(i, i + 10));
+  const res = [];
+  let repondu = false;
+  for (const lot of lots) {   // l'API accepte ~7 requêtes/s : lots en série
+    for (let page = 1; page <= 3; page++) {
+      const url = `https://recherche-entreprises.api.gouv.fr/search?q=${encodeURIComponent(terme)}`
+        + `&code_commune=${lot.join(',')}&etat_administratif=A&per_page=25&page=${page}`;
+      let d;
+      try {
+        const r = await sireneFetch(url);
+        if (!r.ok) break;
+        d = await r.json();
+        repondu = true;
+      } catch { break; }
+      for (const ent of (d.results || [])) {
+        const nomEnt = `${ent.nom_complet || ''} ${ent.sigle || ''}`;
+        for (const e of (ent.matching_etablissements || [])) {
+          if (e.etat_administratif !== 'A' || !e.latitude || !e.longitude) continue;
+          const enseignes = (e.liste_enseignes || []).join(' ');
+          // Marque dans l'enseigne : magasin. Marque seulement dans le nom de l'entreprise : on exige
+          // un commerce de détail (NAF 47), sinon « Action » ramenait les CCAS des mairies.
+          const commerce = /^47/.test(e.activite_principale || ent.activite_principale || '');
+          if (!re.test(enseignes) && !(re.test(nomEnt) && commerce)) continue;
+          const la = parseFloat(e.latitude), ln = parseFloat(e.longitude);
+          if (calculateDistance(lat, lng, la, ln) > rayonKm) continue;
+          const adr = (e.adresse || '').toLowerCase().replace(/(^|\s)\S/g, m => m.toUpperCase());
+          res.push({ nom: marque.replace(/(^|\s)\S/g, m => m.toUpperCase()), adresse: adr, lat: la, lng: ln });
+        }
+      }
+      if ((d.total_pages || 1) <= page) break;
+    }
+  }
+  return repondu ? res : null;
 }
