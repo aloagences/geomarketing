@@ -1,3 +1,7 @@
+// Export PDF allégé : captures à 1,5× (≈ 180 dpi sur A4) et JPEG à 80 % → fichiers ~4 à 5× plus légers.
+const PDF_ECHELLE = 1.5;
+const PDF_QUALITE = 0.8;
+
 /**
  * export.js - PDF export uniquement
  */
@@ -14,7 +18,7 @@ async function generateFullPDF(data, inputRefs) {
 
   try {
     const { jsPDF } = window.jspdf;
-    const pdf = new jsPDF('l', 'mm', 'a4');
+    const pdf = new jsPDF({ orientation: 'l', unit: 'mm', format: 'a4', compress: true });
     const W = pdf.internal.pageSize.getWidth();
     const H = pdf.internal.pageSize.getHeight();
 
@@ -42,7 +46,7 @@ async function generateFullPDF(data, inputRefs) {
       btns.forEach(b => b.style.display = 'none');
 
       const canvas = await html2canvas(el, {
-        scale: 2, useCORS: true,
+        scale: PDF_ECHELLE, useCORS: true,
         backgroundColor: isBlue ? '#0E2C59' : '#F3F4F6',
         windowWidth: 1200,
       });
@@ -66,7 +70,7 @@ async function generateFullPDF(data, inputRefs) {
         x = (W - rW) / 2;
       }
 
-      pdf.addImage(canvas.toDataURL('image/jpeg', 1.0), 'JPEG', x, y, rW, rH);
+      pdf.addImage(canvas.toDataURL('image/jpeg', PDF_QUALITE), 'JPEG', x, y, rW, rH);
       addFooter(isBlue);
     };
 
@@ -77,9 +81,9 @@ async function generateFullPDF(data, inputRefs) {
     if (coverAddr) coverAddr.textContent = inputRefs.address.value.trim();
 
     const coverCanvas = await html2canvas(document.getElementById('pdfCoverPage'), {
-      scale: 2, useCORS: true, backgroundColor: '#ffffff',
+      scale: PDF_ECHELLE, useCORS: true, backgroundColor: '#ffffff',
     });
-    pdf.addImage(coverCanvas.toDataURL('image/jpeg', 1.0), 'JPEG', 0, 0, W, H);
+    pdf.addImage(coverCanvas.toDataURL('image/jpeg', PDF_QUALITE), 'JPEG', 0, 0, W, H);
 
     // 2. Potentiel de la zone ciblée. Placé juste après la couverture : c'est
     //    ce que le client achète (habitants et ménages touchés), avant le
@@ -130,7 +134,7 @@ async function generateFullPDF(data, inputRefs) {
 
         if ((i + 1) % 2 === 0 || i === cards.length - 1) {
           temp.appendChild(pair);
-          const canvas = await html2canvas(temp, { scale: 2, useCORS: true, backgroundColor: '#F3F4F6' });
+          const canvas = await html2canvas(temp, { scale: PDF_ECHELLE, useCORS: true, backgroundColor: '#F3F4F6' });
 
           pdf.addPage();
           pdf.setFillColor(243, 244, 246);
@@ -139,7 +143,7 @@ async function generateFullPDF(data, inputRefs) {
           const ratio = canvas.width / canvas.height;
           let rW = W - 20, rH = rW / ratio;
           if (rH > H - 30) { rH = H - 30; rW = rH * ratio; }
-          pdf.addImage(canvas.toDataURL('image/jpeg', 1.0), 'JPEG', 10, 10, rW, rH);
+          pdf.addImage(canvas.toDataURL('image/jpeg', PDF_QUALITE), 'JPEG', 10, 10, rW, rH);
           addFooter(false);
 
           temp.innerHTML = headerHTML;
@@ -153,9 +157,9 @@ async function generateFullPDF(data, inputRefs) {
     // 8. Page satisfaction finale
     const satEl = document.getElementById('pdfSatisfactionPage');
     if (satEl) {
-      const satCanvas = await html2canvas(satEl, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
+      const satCanvas = await html2canvas(satEl, { scale: PDF_ECHELLE, useCORS: true, backgroundColor: '#ffffff' });
       pdf.addPage();
-      pdf.addImage(satCanvas.toDataURL('image/jpeg', 1.0), 'JPEG', 0, 0, W, H);
+      pdf.addImage(satCanvas.toDataURL('image/jpeg', PDF_QUALITE), 'JPEG', 0, 0, W, H);
     }
 
     // Nom de fichier
