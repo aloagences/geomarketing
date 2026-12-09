@@ -474,7 +474,7 @@ async function validateApiKey({ engine, key, geminiModel }) {
 async function geocodeAddressBAN(addressStr) {
   try {
     const res = await fetch(
-      `https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(addressStr)}&limit=1`
+      `https://data.geopf.fr/geocodage/search/?q=${encodeURIComponent(addressStr)}&limit=1`, { signal: AbortSignal.timeout(10000) }
     );
     const data = await res.json();
     if (data?.features?.length > 0) {
@@ -527,7 +527,7 @@ async function geocodeAddressOSM(addressStr) {
 
 async function reverseGeocodeBAN(lat, lng) {
   try {
-    const res = await fetch(`https://api-adresse.data.gouv.fr/reverse/?lon=${lng}&lat=${lat}&limit=1`);
+    const res = await fetch(`https://data.geopf.fr/geocodage/reverse/?lon=${lng}&lat=${lat}&limit=1`, { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
     if (data?.features?.length > 0) {
       const p = data.features[0].properties;
@@ -1452,7 +1452,7 @@ async function fetchEspacesPublicsBAN(lat, lng, citycode, rayonKm = 1.5) {
   const zone = citycode ? `&citycode=${citycode}` : `&lat=${lat}&lon=${lng}`;
   const listes = await Promise.all(familles.map(async (f) => {
     try {
-      const r = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(f.q)}&type=street${zone}&limit=20`);
+      const r = await fetch(`https://data.geopf.fr/geocodage/search/?q=${encodeURIComponent(f.q)}&type=street${zone}&limit=20`, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) return [];
       const d = await r.json();
       return (d.features || []).map(ft => {

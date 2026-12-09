@@ -1353,7 +1353,7 @@ async function handleGenerate() {
     for (const ex of excludedList) {
       try {
         const r = await fetch(
-          `https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(ex)}&type=municipality&limit=1`
+          `https://data.geopf.fr/geocodage/search/?q=${encodeURIComponent(ex)}&type=municipality&limit=1`, { signal: AbortSignal.timeout(10000) }
         );
         const d = await r.json();
         if (d.features?.[0]) {
@@ -1520,7 +1520,7 @@ async function handleGenerate() {
         try {
           // Geocoding sans restriction de type → accepte adresses, quartiers, villes
           const geoRes = await fetch(
-            `https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(city)}&limit=1`
+            `https://data.geopf.fr/geocodage/search/?q=${encodeURIComponent(city)}&limit=1`, { signal: AbortSignal.timeout(10000) }
           );
           const geoData = await geoRes.json();
           if (!geoData.features?.[0]) {
@@ -1801,7 +1801,7 @@ async function handleGenerate() {
     let smCityCoords = null;
     if (smActive) {
       try {
-        const r = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(smCityRaw)}&type=municipality&limit=1`);
+        const r = await fetch(`https://data.geopf.fr/geocodage/search/?q=${encodeURIComponent(smCityRaw)}&type=municipality&limit=1`, { signal: AbortSignal.timeout(10000) });
         const d = await r.json();
         if (d.features?.[0]) {
           const [lng, lat] = d.features[0].geometry.coordinates;
