@@ -903,7 +903,8 @@ function renderZoneLandmarks(groups) {
       `${nameLine(it)}<div class="text-xs text-emerald-700 font-semibold capitalize mt-0.5">${sanitize(it.days.join(', '))}${it.hours ? ` · ${sanitize(it.hours)}` : ''}</div>`),
     block('Places & rues importantes', 'map-pin', 'amber', groups.places, nameLine),
     block('Arrêts de bus', 'bus', 'sky', groups.busStops, nameLine),
-  ].filter(Boolean).join('');
+  ].filter(Boolean).join('') + (groups.source === 'IGN' && !groups.busStops?.length
+    ? `<p class="md:col-span-2 text-xs text-gray-400 italic">Source : IGN (OpenStreetMap indisponible lors de la génération) — arrêts de bus non listés.</p>` : '');
 
   // Panne Overpass : on le dit à l'écran plutôt que d'escamoter la page sans
   // explication. `data-pdf-skip` empêche ce message de finir dans le PDF client.

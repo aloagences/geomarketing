@@ -588,6 +588,8 @@ const OVERPASS_ENDPOINTS = [
   "https://lz4.overpass-api.de/api/interpreter",
   // Hébergé hors Hetzner : répond quand les serveurs allemands bloquent la connexion.
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+  // Instance indépendante (Allemagne, hors overpass-api.de) : répondait quand d'autres tombaient.
+  "https://overpass.private.coffee/api/interpreter",
 ];
 
 // --- Coupe-circuit Overpass ---
@@ -1223,6 +1225,62 @@ async function fetchPlaceNodes(lat, lng, radiusKm) {
 }
 
 /**
+ * Fiche de repérage de secours, d'après la BDTOPO de l'IGN : gares et gares routières,
+ * places, parcs et squares (« Espace public »), marchés. Renvoie null si l'IGN ne
+ * répond pas non plus ou ne trouve rien.
+ */
+async function landmarksSecoursIGN(lat, lng, radiusKm) {
+  const [zones, transports] = await Promise.all([
+    _ignCouche('BDTOPO_V3:zone_d_activite_ou_d_interet', lat, lng, radiusKm, 3000),
+    _ignCouche('BDTOPO_V3:equipement_de_transport', lat, lng, radiusKm, 1500),
+  ]);
+  const groups = { stations: [], busStops: [], places: [], markets: [], source: 'IGN' };
+  const vus = new Set();
+  // Objets nommés d'abord : en cas de doublon, c'est « Gare Routière d'Arras » qui reste.
+  const tous = [...transports, ...zones].sort((a, b) => !!b.properties?.toponyme - !!a.properties?.toponyme);
+  for (const f of tous) {
+    const p = f.properties || {};
+    if (p.etat_de_l_objet && p.etat_de_l_objet !== 'En service') continue;
+    const nat = p.nature || '';
+    const estGare = /^Gare (voyageurs|routière)|^Arrêt voyageurs/.test(nat);
+    if (!estGare && nat !== 'Espace public' && nat !== 'Marché') continue;
+    const c = _centreGeoJSON(f.geometry);
+    if (!c) continue;
+    const d = calculateDistance(lat, lng, c[0], c[1]);
+    if (d > radiusKm) continue;
+    // Communes en capitales à l'IGN : « SAINT-LAURENT-BLANGY » → « Saint-Laurent-Blangy ».
+    const city = (p.commune || '').toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (m) => m.toUpperCase());
+    const name = p.toponyme || (nat === 'Marché' ? `Marché${city ? ' de ' + city : ''}` : nat === 'Gare routière' && city ? `Gare routière de ${city}` : '');
+    if (!name) continue;
+    const cle = `${name.toLowerCase()}|${Math.round(c[0] * 500)}|${Math.round(c[1] * 500)}`;
+    if (vus.has(cle)) continue;
+    vus.add(cle);
+    const item = { name, city, lat: c[0], lng: c[1], distance: d.toFixed(1) };
+    if (estGare) {
+      // Une même gare figure parfois deux fois (avec et sans nom) : une seule à moins de 300 m.
+      if (groups.stations.some(g => calculateDistance(g.lat, g.lng, item.lat, item.lng) < 0.3)) continue;
+      item.kind = nat === 'Gare routière' ? 'Gare routière' : nat === 'Arrêt voyageurs' ? 'Halte' : 'Gare';
+      groups.stations.push(item);
+    } else if (nat === 'Marché') {
+      item.days = []; item.hours = '';
+      groups.markets.push(item);
+    } else {
+      item.kind = /^(place|parvis|esplanade)\b/i.test(name) ? 'Place'
+        : /^(parc|jardin|square|base de loisirs)\b/i.test(name) ? 'Parc / square' : 'Espace public';
+      groups.places.push(item);
+    }
+  }
+  // Places d'abord (les plus utiles pour se garer et distribuer), puis parcs ; au plus près.
+  const rang = (it) => (it.kind === 'Place' ? 0 : it.kind === 'Espace public' ? 1 : 2);
+  groups.places.sort((a, b) => rang(a) - rang(b) || parseFloat(a.distance) - parseFloat(b.distance));
+  groups.stations.sort((a, b) => parseFloat(a.distance) - parseFloat(b.distance));
+  groups.markets.sort((a, b) => parseFloat(a.distance) - parseFloat(b.distance));
+  const total = groups.stations.length + groups.places.length + groups.markets.length;
+  console.log(`[Zone] OpenStreetMap muet : fiche de repérage reconstruite depuis l'IGN (${total} lieux).`);
+  return total ? groups : null;
+}
+
+/**
  * Lieux structurants de la zone, pour la fiche de repérage du chauffeur :
  * gares, arrêts de bus, places et rues piétonnes, marchés.
  * Requête et parseur dédiés : `place=square` et `highway=pedestrian` ne sont
@@ -1283,6 +1341,10 @@ async function fetchZoneLandmarks(lat, lng, radiusKm) {
     }
   }
   if (!elements) {
+    // OpenStreetMap muet : la fiche est reconstruite depuis l'IGN (service public, sans quota)
+    // pour que la page figure toujours au PDF. Seuls les arrêts de bus n'y sont pas.
+    const secours = await landmarksSecoursIGN(lat, lng, radiusKm);
+    if (secours) return secours;
     return { stations: [], busStops: [], places: [], markets: [], indisponible: true };
   }
 
