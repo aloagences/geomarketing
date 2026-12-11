@@ -1387,9 +1387,14 @@ async function handleGenerate() {
         const sansAccent = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[-']/g, ' ');
         const cibles = (document.getElementById('magasinsCibles')?.value || '')
           .split(',').map(sansAccent).map(t => t.trim()).filter(Boolean);
+        // Sans mots saisis : les magasins situés dans la zone choisie sur la carte INSEE,
+        // ou à défaut tous ceux du rayon de campagne.
+        const selINSEE = inseeSelection?.carreaux?.length > 0;
         magasinsAVisiter = cibles.length
           ? magasinsAVisiter.filter(m => cibles.some(c => sansAccent(`${m.nom} ${m.adresse}`).includes(c)))
-          : magasinsAVisiter.filter(m => dist(m) <= radius);
+          : selINSEE
+            ? magasinsAVisiter.filter(m => dansSelectionINSEE(m.lat, m.lng))
+            : magasinsAVisiter.filter(m => dist(m) <= radius);
         // Un même magasin peut figurer deux fois dans les sources : doublons à moins de 150 m retirés.
         magasinsAVisiter = magasinsAVisiter.filter((m, i, t) =>
           !t.slice(0, i).some(o => calculateDistance(o.lat, o.lng, m.lat, m.lng) < 0.15));
@@ -1421,6 +1426,9 @@ async function handleGenerate() {
     /** Autre magasin de l'enseigne plus proche que le magasin client, ou null. */
     const magasinVoisinPlusProche = (lat, lng) => {
       if (!autresMagasins.length || !lat || !lng) return null;
+      // La carte INSEE prime : un lieu situé dans les carreaux choisis reste permis,
+      // même s'il est plus près d'un autre magasin de l'enseigne.
+      if (inseeSelection?.carreaux?.length && dansSelectionINSEE(lat, lng)) return null;
       const dClient = calculateDistance(lat, lng, originObj.lat, originObj.lng);
       return autresMagasins.find(m => calculateDistance(lat, lng, m.lat, m.lng) < dClient) || null;
     };
