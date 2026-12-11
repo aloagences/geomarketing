@@ -1367,8 +1367,38 @@ async function handleGenerate() {
     // Chaque magasin garde sa zone : un lieu plus proche d'un autre magasin de l'enseigne
     // que du magasin client appartient à cet autre magasin, on n'y planifie rien.
     let autresMagasins = [];
+    let magasinsAVisiter = [];     // option « Passer devant les autres magasins de l'enseigne »
     window._autresMagasins = [];   // lu par les deux cartes (losanges violets + légende)
-    if (document.getElementById('zoneEnseigne')?.checked !== false) {
+    const passerMagasins = !!document.getElementById('passerMagasins')?.checked;
+    if (passerMagasins) {
+      // Le client veut au contraire qu'on passe devant ses autres magasins (transfert,
+      // fermeture) : on ne bloque pas leurs secteurs et on les garde pour la passe finale.
+      const enseigne = (ownBrandList[0] || inputRefs.brand.value || '').trim();
+      if (enseigne) {
+        setProgress(`Magasins ${enseigne} à visiter…`, 47);
+        const magasins = await fetchMagasinsEnseigne(enseigne, originObj.lat, originObj.lng, Math.min(radius * 2, 40));
+        const dist = (m) => calculateDistance(originObj.lat, originObj.lng, m.lat, m.lng);
+        const client = magasins.reduce((best, m) => (!best || dist(m) < dist(best) ? m : best), null);
+        magasinsAVisiter = magasins
+          .filter(m => m.lat && m.lng && !(client && m === client && dist(m) <= 1.5))
+          .sort((a, b) => dist(a) - dist(b));
+        // Facultatif : seulement les magasins dont le nom ou l'adresse contient un des mots saisis
+        // (sans tenir compte des accents ni des majuscules). Sinon, tous ceux du rayon.
+        const sansAccent = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[-']/g, ' ');
+        const cibles = (document.getElementById('magasinsCibles')?.value || '')
+          .split(',').map(sansAccent).map(t => t.trim()).filter(Boolean);
+        magasinsAVisiter = cibles.length
+          ? magasinsAVisiter.filter(m => cibles.some(c => sansAccent(`${m.nom} ${m.adresse}`).includes(c)))
+          : magasinsAVisiter.filter(m => dist(m) <= radius);
+        // Un même magasin peut figurer deux fois dans les sources : doublons à moins de 150 m retirés.
+        magasinsAVisiter = magasinsAVisiter.filter((m, i, t) =>
+          !t.slice(0, i).some(o => calculateDistance(o.lat, o.lng, m.lat, m.lng) < 0.15));
+        window._autresMagasins = magasinsAVisiter.map(m => ({ ...m, enseigne }));
+        showMessage(magasinsAVisiter.length
+          ? `Passage prévu devant ${magasinsAVisiter.length} magasin(s) ${enseigne} : ${magasinsAVisiter.map(m => m.adresse || m.nom).join(' · ')}.`
+          : `Aucun autre magasin ${enseigne} trouvé dans le rayon de ${radius} km.`, 'info');
+      }
+    } else if (document.getElementById('zoneEnseigne')?.checked !== false) {
       const enseigne = (ownBrandList[0] || inputRefs.brand.value || '').trim();
       if (enseigne) {
         setProgress(`Magasins ${enseigne} voisins…`, 47);
@@ -2967,6 +2997,35 @@ JSON FORMAT: {"analysis":"...","dailyPlans":[{"day":"<jour de la semaine réel> 
       doublonsRemplaces += res.remplaces;
       doublonsRetires += res.retires;
     });
+
+    // --- PASSAGE DEVANT LES AUTRES MAGASINS DE L'ENSEIGNE (option) ---
+    // Chaque jour, un arrêt devant chaque magasin de l'enseigne situé dans le rayon. Il remplace
+    // l'arrêt du jour le plus proche de ce magasin, à la même heure, pour ne pas désorganiser le
+    // tracé. Placé après l'unicité (le même magasin revient volontairement chaque jour).
+    // Les jours de street marketing sont laissés à l'appui de l'équipe piétonne.
+    if (magasinsAVisiter.length) {
+      const enseigneNom = window._autresMagasins[0]?.enseigne || inputRefs.brand.value.trim();
+      data.dailyPlans.forEach((day, idx) => {
+        if (!day.stops?.length || (smAppui && smDays.includes(datesISO[idx]))) return;
+        const remplacables = day.stops.filter(s => s.lat && s.lng && !s.magasinEnseigne
+          && s.type !== 'equestrian' && s.type !== 'competitor');
+        // Jamais plus de la moitié des arrêts du jour.
+        const max = Math.max(1, Math.floor(day.stops.length / 2));
+        magasinsAVisiter.slice(0, max).forEach(m => {
+          const libres = remplacables.filter(s => !s.magasinEnseigne);
+          if (!libres.length) return;
+          const cible = libres.reduce((best, s) =>
+            calculateDistance(s.lat, s.lng, m.lat, m.lng) < calculateDistance(best.lat, best.lng, m.lat, m.lng) ? s : best);
+          console.log(`[Enseigne] ${day.day} : passage devant ${m.nom} (${m.adresse || '?'}) à la place de « ${cible.locationName} ».`);
+          Object.assign(cible, {
+            locationName: `${m.nom || enseigneNom}${m.adresse ? ' — ' + m.adresse : ''}`,
+            address: m.adresse || cible.address,
+            lat: m.lat, lng: m.lng, type: 'other', source: 'MAGASIN DE L\'ENSEIGNE',
+            gare: false, landmarks: undefined, magasinEnseigne: true,
+          });
+        });
+      });
+    }
 
     // --- STREET MARKETING : le camion reste près des animateurs ---
     // Le jour du street marketing, le chauffeur est le référent de l'équipe piétonne : le camion
