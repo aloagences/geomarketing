@@ -1377,7 +1377,7 @@ async function fetchZoneLandmarks(lat, lng, radiusKm) {
       groups.busStops.push(item);
     } else if (tags.amenity === 'marketplace') {
       const days = parseMarketDays(tags.opening_hours);
-      item.days = days.length ? days : ['mercredi', 'samedi'];
+      item.days = days;   // vide si OSM ne le dit pas : complété ensuite par l'IA, jamais deviné
       item.hours = tags.opening_hours || '';
       groups.markets.push(item);
     } else {

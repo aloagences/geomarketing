@@ -900,7 +900,9 @@ function renderZoneLandmarks(groups) {
   const html = [
     block('Gares & stations', 'train-front', 'indigo', groups.stations, nameLine),
     block('Marchés', 'shopping-basket', 'emerald', groups.markets, (it) =>
-      `${nameLine(it)}<div class="text-xs text-emerald-700 font-semibold capitalize mt-0.5">${sanitize(it.days.join(', '))}${it.hours ? ` · ${sanitize(it.hours)}` : ''}</div>`),
+      `${nameLine(it)}<div class="text-xs font-semibold mt-0.5 ${it.days?.length ? 'text-emerald-700' : 'text-gray-400 italic'}">${it.days?.length
+        ? `<span class="capitalize">${sanitize(it.days.join(', '))}</span>${it.hours ? ` · ${sanitize(it.hours)}` : ''}${it.joursSource === 'IA' ? ' <span class="text-gray-400 font-normal italic">(à confirmer)</span>' : ''}`
+        : 'Jour de marché non connu'}</div>`),
     block('Places & rues importantes', 'map-pin', 'amber', groups.places, nameLine),
     block('Arrêts de bus', 'bus', 'sky', groups.busStops, nameLine),
   ].filter(Boolean).join('') + (groups.source === 'IGN' && !groups.busStops?.length
@@ -1185,6 +1187,32 @@ function lieuDe(poi, source) {
 function stopsAutresJours(dailyPlans, idx) {
   return dailyPlans.flatMap((d, i) =>
     i === idx ? [] : (d.stops || []).filter(s => s.lat && s.lng));
+}
+
+/**
+ * Complète les jours des marchés qui n'en ont pas, en interrogeant l'IA active une seule fois
+ * pour tous. Consigne : ne répondre que si elle est sûre, sinon null. Les jours trouvés sont
+ * marqués joursSource = 'IA' et affichés « à confirmer ».
+ */
+async function completerJoursMarches(marches, keys, geminiModel) {
+  const JOURS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
+  try {
+    const liste = marches.map((m, i) => `${i + 1}. ${m.name}${m.city ? ` (commune : ${m.city})` : ''}`).join('\n');
+    const prompt = `Voici des marchés forains en France :\n${liste}\n\n`
+      + `Pour chacun, donne le ou les jours de la semaine où se tient le marché hebdomadaire habituel. `
+      + `Réponds UNIQUEMENT si tu en es sûr ; sinon mets null. Ne devine pas.\n`
+      + `JSON strict : {"marches": [{"n": 1, "jours": ["mercredi"]}, {"n": 2, "jours": null}]}`;
+    const raw = await callActiveAI(keys, prompt, 'Tu es un expert du commerce de proximité en France. Tu ne réponds que ce que tu sais avec certitude.', geminiModel);
+    const rep = JSON.parse(cleanJson(raw));
+    for (const r of (rep.marches || [])) {
+      const m = marches[(r.n || 0) - 1];
+      const jours = (Array.isArray(r.jours) ? r.jours : [])
+        .map(j => String(j).toLowerCase().trim()).filter(j => JOURS.includes(j));
+      if (m && jours.length) { m.days = jours; m.joursSource = 'IA'; }
+    }
+  } catch (e) {
+    console.warn('[Marchés] jours non obtenus :', e.message);
+  }
 }
 
 async function handleGenerate() {
@@ -1662,6 +1690,36 @@ async function handleGenerate() {
     const [placeNodes, zoneLandmarks] = await Promise.all([
       promessePlaceNodes, promesseLandmarks,
     ]);
+
+    // --- Marchés de la fiche de repérage : jours connus, et place dans le tracé ---
+    // Ni l'IGN ni souvent OpenStreetMap ne donnent le jour du marché. On le demande à l'IA
+    // (réponse seulement si elle est sûre, affichée « à confirmer »), puis tout marché dont
+    // le jour est connu rejoint les lieux du tracé : avant, il n'apparaissait que sur la fiche.
+    const marchesRepere = (zoneLandmarks?.markets || []).filter(m => m.lat && m.lng);
+    const sansJours = marchesRepere.filter(m => !m.days?.length);
+    if (sansJours.length) {
+      setProgress(`Jours de marché (${sansJours.length})…`, 52);
+      await completerJoursMarches(sansJours, keys, document.getElementById('modelSelect')?.value);
+    }
+    for (const m of marchesRepere) {
+      const deja = filteredPOIs.find(p => p.type === 'market' && p.lat && p.lng
+        && calculateDistance(p.lat, p.lng, m.lat, m.lng) < 0.3);
+      if (deja) {
+        if (!deja.marketDays?.length && m.days?.length) deja.marketDays = m.days;
+        continue;
+      }
+      if (!m.days?.length) continue;   // jour inconnu : impossible de le placer le bon jour
+      const poi = {
+        name: m.name, address: m.city ? `${m.name}, ${m.city}` : m.name,
+        type: 'market', lat: m.lat, lng: m.lng, distance: m.distance,
+        publicScore: 11, reliability: 8, hasProperName: true,
+        marketDays: m.days, hours: m.hours || 'Matin', _source: m.joursSource === 'IA' ? 'MARCHÉ (jour à confirmer)' : 'MARCHÉ',
+      };
+      if (!isBlocked(poi.name, poi.address, poi.lat, poi.lng)) {
+        filteredPOIs.push(poi);
+        console.log(`[Marchés] ${m.name} ajouté au tracé possible (${m.days.join(', ')}${m.joursSource === 'IA' ? ', à confirmer' : ''}).`);
+      }
+    }
     if (placeNodes.length > 0) {
       for (const poi of filteredPOIs) {
         const nearPlace = placeNodes.some(pl =>
